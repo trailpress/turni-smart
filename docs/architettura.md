@@ -55,7 +55,7 @@ Pages. **Tutto avviene nel browser**: i PDF vengono letti li', i dati restano in
 | `src/constants/gttTermini.js` | 91 capolinea di 23 linee, dal GTFS. `findTerminus`. |
 | `src/constants/depotGerbido.js` | Le linee del Gerbido. |
 | `src/constants/shiftClassification.js` | Tipologie di turno e ballottaggi (Accordo TPL). |
-| `src/constants/restCodes2026.js` | Codici di riposo. |
+| `src/constants/restCodes2026.js` | Codici di riposo: la tabella ufficiale 2026 e il ciclo di 168 giorni con cui si proiettano gli altri anni (→ `decisioni/0013`). |
 
 ### Utilita'
 

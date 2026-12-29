@@ -4,7 +4,7 @@
 E' il solo posto che dice cosa e' in corso e chi tiene cosa. Senza, due
 conversazioni rifanno lo stesso lavoro in modo diverso.
 
-*Aggiornato: 28 agosto 2026 · 256 test verdi · issue aperte: #63, #64, #77*
+*Aggiornato: 29 dicembre 2026 · 264 test verdi · issue aperte: #63, #64, #77*
 
 ## Per aprire la prossima sessione
 
@@ -24,6 +24,7 @@ ferma dopo aver speso tutto il giro di avvio. E' gia' successo.
 
 | Area | Conversazione | Stato |
 |---|---|---|
+| Riposi: turnazione e proiezione | sessione del 29 dicembre | chiusa |
 | Sviluppo turno nelle schede | sessione del 28 agosto | chiusa |
 | Rientri in deposito | sessione del 24 agosto | chiusa |
 | Uscite dal deposito (#62) | sessione del 21 agosto | chiusa |
@@ -78,6 +79,15 @@ lo dicono, invece di arrangiarsi.
 
 **Turni** — classificati secondo l'Accordo TPL (100/200/300/400, T2R, T2RP).
 
+**Riposi** — la tabella ufficiale del 2026 (Cod. Rip. 2) e, per gli altri anni,
+la proiezione sul **ciclo di 168 giorni** che la tabella stessa dimostra: 24
+settimane, 40 riposi, il riposo che arretra di un giorno della settimana ogni
+sei. Fino al 28 dicembre la proiezione rigiocava l'intera tabella dell'anno e
+da gennaio 2027 cadenza e intervalli uscivano sbagliati — riposi doppi di
+mercoledi' e giovedi', che in questa turnazione non esistono
+(→ `decisioni/0013`). Quando esce la tabella ufficiale 2027, si incolla in
+`restCodes2026.js`: il dato batte il ciclo.
+
 **Sveglie** — suggerimento per i turni che attaccano presto, con scorciatoia iOS.
 
 **Senza rete** — service worker, l'app si apre anche offline. Le versioni nuove
@@ -122,6 +132,11 @@ Cose vere ma che nessuno ha mai lamentato. Se danno fastidio, diventano issue.
   centrato sul mezzo.
 - **Il bundle e' grosso** (~700 kB js, ~2,3 MB il worker pdf.js). Mai
   affrontato perche' mai lamentato.
+- **`inferRestRotation` non e' raggiungibile**, e dentro ha l'idea sbagliata
+  sui riposi: cerca cicli di 28, 30, 35, 36, 40 e 42 giorni, e con 42 i codici
+  non tornano (→ `decisioni/0013`). Era il ripiego per i mesi che la tabella
+  ufficiale non copre, e la tabella li copre tutti. Lasciata com'era: riscrivere
+  un ramo morto si paga senza che nessuno lo veda.
 
 ---
 

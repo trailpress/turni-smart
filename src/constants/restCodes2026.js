@@ -93,6 +93,29 @@ const REST_CODE_SCHEDULES_2026 = {
   [DEFAULT_REST_CODE]: REST_CODE_2_2026,
 };
 
+/* L'anno di cui la tabella qui sopra e' il dato ufficiale. Per gli altri anni
+   la sequenza si proietta, e il modo in cui la si proietta e' tutto il punto di
+   questo file. */
+export const OFFICIAL_REST_YEAR = 2026;
+
+/* La cadenza vera della turnazione: **168 giorni**, cioe' 24 settimane, 40
+   riposi.
+
+   Non e' un'ipotesi: e' misurata sulla tabella ufficiale. Prendendo la distanza
+   di ogni riposo dal primo e guardandola modulo 168, i 86 riposi del 2026
+   cadono su 40 sole posizioni, ognuna vista almeno due volte, e **nessuna
+   posizione porta due codici diversi**. Con 42 giorni le posizioni tornano lo
+   stesso - il riposo arretra di un giorno della settimana ogni sei giorni - ma
+   i codici no: dieci posizioni su dieci cambiano codice da un ciclo all'altro
+   (`FS FS TA TA` sulla domenica che apre il ciclo, `MP FS MP TA` sulla domenica
+   di meta' ciclo). Quattro cicli da 42 giorni chiudono anche i codici, e fanno
+   168.
+
+   `tests/restRotation.test.js` ricostruisce il 2026 intero da questo ciclo e lo
+   confronta con la tabella: se un giorno della tabella cambia e rompe la
+   periodicita', quel test lo dice. */
+export const REST_ROTATION_CYCLE_DAYS = 168;
+
 function parseIsoDate(iso) {
   const [year, month, day] = iso.split('-').map(Number);
   return new Date(year, month - 1, day);
@@ -117,53 +140,57 @@ function positiveModulo(value, modulo) {
 }
 
 function getBaseRestSequence(restCode) {
-  const entries = REST_CODE_SCHEDULES_2026[String(restCode)] || [];
-  return entries;
+  return REST_CODE_SCHEDULES_2026[String(restCode)] || [];
 }
 
-function buildRotation(restCode) {
-  const base = getBaseRestSequence(restCode).map(([iso, code]) => ({ date: parseIsoDate(iso), code }));
-  const intervals = base.slice(1).map((entry, index) => daysBetween(base[index].date, entry.date));
-  return { base, intervals };
+/* Il ciclo di un codice riposo: a quale posizione dei 168 giorni cade un
+   riposo, e con quale codice. L'origine e' il primo riposo della tabella, cosi'
+   la proiezione e la tabella parlano della stessa sequenza. */
+function buildRotationCycle(restCode) {
+  const base = getBaseRestSequence(restCode);
+  if (!base.length) return null;
+
+  const anchor = parseIsoDate(base[0][0]);
+  const codes = new Map();
+  base.forEach(([iso, code]) => {
+    codes.set(positiveModulo(daysBetween(anchor, parseIsoDate(iso)), REST_ROTATION_CYCLE_DAYS), code);
+  });
+
+  return { anchor, codes };
 }
 
+/**
+ * I riposi di un anno per un codice riposo.
+ *
+ * L'anno ufficiale arriva dalla tabella, tale e quale: e' il dato, non una
+ * proiezione. Ogni altro anno - prima o dopo - si ricava dal ciclo, giorno per
+ * giorno, e per questo la cadenza non si interrompe al cambio d'anno.
+ *
+ * Prima qui si rigiocava l'intera tabella dell'anno: si ripartiva dai suoi
+ * intervalli dopo l'ultimo riposo di dicembre, e il giro di chiavi non cadeva
+ * su un confine di ciclo. Da gennaio 2027 in poi usciva un'altra turnazione -
+ * le coppie di riposi attaccati finivano di mercoledi' e giovedi', che in
+ * questa turnazione non capita mai - ed e' quello che l'utente ha visto.
+ */
 export function getOfficialRestEntries(year, restCode = DEFAULT_REST_CODE) {
   const targetYear = Number(year);
   if (!Number.isFinite(targetYear)) return [];
 
-  const { base, intervals } = buildRotation(restCode);
-  if (!base.length || !intervals.length) return [];
+  const cycle = buildRotationCycle(restCode);
+  if (!cycle) return [];
 
-  const targetStart = new Date(targetYear, 0, 1);
-  const targetEnd = new Date(targetYear, 11, 31);
-
-  if (targetYear === 2026) {
-    return base
-      .filter((entry) => entry.date >= targetStart && entry.date <= targetEnd)
-      .map((entry) => [toIsoDate(entry.date), entry.code]);
+  if (targetYear === OFFICIAL_REST_YEAR) {
+    return getBaseRestSequence(restCode)
+      .filter(([iso]) => iso.startsWith(`${targetYear}-`))
+      .map(([iso, code]) => [iso, code]);
   }
 
-  const generated = [];
-  let date = new Date(base[0].date);
-  let index = 0;
-
-  if (targetYear > 2026) {
-    while (date <= targetEnd) {
-      if (date >= targetStart) generated.push([toIsoDate(date), base[positiveModulo(index, base.length)].code]);
-      date = addDays(date, intervals[positiveModulo(index, intervals.length)]);
-      index += 1;
-    }
-    return generated;
+  const entries = [];
+  const yearEnd = new Date(targetYear, 11, 31);
+  for (let date = new Date(targetYear, 0, 1); date <= yearEnd; date = addDays(date, 1)) {
+    const code = cycle.codes.get(positiveModulo(daysBetween(cycle.anchor, date), REST_ROTATION_CYCLE_DAYS));
+    if (code) entries.push([toIsoDate(date), code]);
   }
 
-  date = new Date(base[0].date);
-  index = 0;
-  while (date >= targetStart) {
-    if (date <= targetEnd) generated.push([toIsoDate(date), base[positiveModulo(index, base.length)].code]);
-    index -= 1;
-    const interval = intervals[positiveModulo(index, intervals.length)];
-    date = addDays(date, -interval);
-  }
-
-  return generated.sort(([a], [b]) => a.localeCompare(b));
+  return entries;
 }
