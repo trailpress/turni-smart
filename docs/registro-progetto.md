@@ -462,6 +462,19 @@ un ballottaggio comprende.
 
 Riposi ufficiali dell'anno, usati dal calendario.
 
+La turnazione gira su **168 giorni** — 24 settimane, 40 riposi. Il riposo
+arretra di un giorno della settimana ogni sei giorni e la coppia con la
+domenica chiude il giro in 42 giorni (`1, 5, 1, 6, 1, 5, 6, 6, 6, 5`), ma i
+codici si ripetono solo dopo quattro di quei cicli: la domenica che apre fa
+`FS FS TA TA`, quella di metà fa `MP FS MP TA`. Il conto è misurato sulla
+tabella 2026, non ipotizzato: modulo 168 gli 86 riposi cadono su 40 posizioni,
+ognuna confermata almeno due volte, senza una sola contraddizione di codice.
+
+Gli anni diversi dal 2026 si proiettano camminando quel ciclo. Prima si
+rigiocava l'intera tabella dell'anno, e da gennaio 2027 usciva un'altra
+turnazione — riposi doppi di mercoledì e giovedì, che qui non esistono
+(→ `decisioni/0013`).
+
 ---
 
 ## 8. Mappa dei moduli

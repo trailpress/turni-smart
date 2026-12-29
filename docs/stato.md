@@ -4,7 +4,7 @@
 E' il solo posto che dice cosa e' in corso e chi tiene cosa. Senza, due
 conversazioni rifanno lo stesso lavoro in modo diverso.
 
-*Aggiornato: 22 ottobre 2026 · 289 test verdi · issue aperte: #63, #64*
+*Aggiornato: 29 dicembre 2026 · 302 test verdi · issue aperte: #63, #64, #77*
 
 ## Per aprire la prossima sessione
 
@@ -24,6 +24,8 @@ ferma dopo aver speso tutto il giro di avvio. E' gia' successo.
 
 | Area | Conversazione | Stato |
 |---|---|---|
+| Riposi: turnazione e proiezione | sessione del 29 dicembre | chiusa |
+| Sviluppo turno sulle schede | sessione del 28 dicembre | chiusa |
 | Rientri in deposito | sessione del 17 settembre | chiusa |
 | Uscite dal deposito (#62) | sessione del 21 agosto | chiusa |
 | BusRadar dentro l'app | altra conversazione (PR #60) | ultima attivita' 14 agosto |
@@ -142,6 +144,34 @@ giorno caricato.
 
 **Turni** — classificati secondo l'Accordo TPL (100/200/300/400, T2R, T2RP).
 
+**Riposi** — la tabella ufficiale del 2026 (Cod. Rip. 2) e, per gli altri anni,
+la proiezione sul **ciclo di 168 giorni** che la tabella stessa dimostra: 24
+settimane, 40 riposi, il riposo che arretra di un giorno della settimana ogni
+sei, e le coppie che cadono solo su domenica-lunedi' o sabato-domenica. Fino al
+28 dicembre la proiezione rigiocava l'intera tabella dell'anno, e da **gennaio
+2027** cadenza e intervalli uscivano sbagliati - riposi doppi di mercoledi' e
+giovedi', che in questa turnazione non esistono. Segnalato dall'utente il 29
+dicembre (→ `decisioni/0013`). Quando esce la tabella ufficiale 2027 si incolla
+in `restCodes2026.js`: il dato batte il ciclo.
+
+**Quando il turno negli Orari non c'e', la scheda lo dice** — il PDF Orari e'
+per linee, e una linea o una versione che manca porta via tutti i suoi turni.
+La scheda diceva «Sviluppo non disponibile. Carica il PDF Orari Deposito», cioe'
+chiedeva di caricare un documento gia' caricato. Adesso distingue i due casi:
+gli Orari non ci sono, oppure ci sono e quel turno dentro no - etichetta **Turno
+non negli Orari** e il motivo per esteso, con gli orari della preconoscenza che
+restano validi (→ `decisioni/0012`).
+
+**Il grafico di servizio non e' una pagina di turni** — una pagina che produce
+rientri o uscite, o che porta la tabella `TEMPI DI USCITA / RIENTRO`, non passa
+piu' dal parser dei turni: le sue righe sono corse di una vettura, e lette come
+turni diventavano sviluppi inventati (`05 4` era la vettura 4) o code
+dell'ultimo turno della pagina prima. E il ripiego a punteggio - quello che
+cerca lo sviluppo quando la chiave non si trova - adesso pretende un'identita':
+il numero di turno, oppure tutte e due le estremita' della finestra. Prima
+bastavano la linea e l'ora di fine, e in deposito staccano tutti alla stessa
+ora: un turno poteva prendersi lo sviluppo di un altro (→ `decisioni/0012`).
+
 **Sveglie** — suggerimento per i turni che attaccano presto, con scorciatoia iOS.
 
 **Senza rete** — service worker, l'app si apre anche offline. Le versioni nuove
@@ -186,7 +216,8 @@ Aperte adesso:
 | # | | |
 |---|---|---|
 | [#63](https://github.com/trailpress/turni-smart/issues/63) | dati | Resta solo piazza Massaua: `GCAS` e corso Siracusa sono risolti |
-| [#64](https://github.com/trailpress/turni-smart/issues/64) | debito | Le zone senza test: i due parser d'origine e `detectGt` |
+| [#64](https://github.com/trailpress/turni-smart/issues/64) | debito | Le zone senza test: i due parser d'origine e `detectGt` — `tests/parserOrari.test.js` e `tests/restRotation.test.js` sono i primi pezzi |
+| [#77](https://github.com/trailpress/turni-smart/issues/77) | rientri | Si perdono dove `ENTRA` e `U.L.` stanno scritti insieme |
 
 Chiusa il 21 agosto: [#62](https://github.com/trailpress/turni-smart/issues/62)
 — le Uscite leggevano le riprese della pagina turni (→ `decisioni/0010`).
@@ -197,6 +228,11 @@ Cose vere ma che nessuno ha mai lamentato. Se danno fastidio, diventano issue.
 
 - **`MERCOLEDI'`** — 17 segmenti su una pagina sola, oggi valgono come feriale
   generico: corretto ma grossolano. Domanda posta all'utente, senza risposta.
+- **`inferRestRotation` non e' raggiungibile**, e dentro ha l'idea sbagliata sui
+  riposi: cerca cicli di 28, 30, 35, 36, 40 e 42 giorni, e con 42 i codici non
+  tornano (→ `decisioni/0013`). Era il ripiego per i mesi che la tabella
+  ufficiale non copre, e la tabella li copre tutti. Lasciata com'era: riscrivere
+  un ramo morto si paga senza che nessuno lo veda.
 - **Le uscite non dicono la direzione ne' la vettura.** Il grafico di servizio
   dice dove la vettura entra in linea, non da che parte prosegue, e il numero
   prima di `Esce` non si distingue dalla coda della tabella dei tempi. Restano
