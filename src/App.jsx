@@ -535,6 +535,15 @@ async function extractTextPagesFromPdf(file) {
    all'indirizzo, e serve a leggere come il parser ha diviso le pagine del PDF
    fra feriale, sabato e festivo - una cosa che dai dati caricati non si vede.
    Senza il parametro nella app non compare niente. */
+/* ?diag=orari&linea=39 aggiunge al referto il grafico di quella linea. */
+function readOrariDiagnosticsLine() {
+  try {
+    return new URLSearchParams(window.location.search).get('linea') || '';
+  } catch {
+    return '';
+  }
+}
+
 function readOrariDiagnosticsFlag() {
   try {
     return new URLSearchParams(window.location.search).get('diag') === 'orari';
@@ -560,6 +569,7 @@ export default function App() {
   const [orariPlaces, setOrariPlaces] = useState({});
   const [orariLoaded, setOrariLoaded] = useState(false);
   const diagnosticsOn = useMemo(() => readOrariDiagnosticsFlag(), []);
+  const diagnosticsLine = useMemo(() => readOrariDiagnosticsLine(), []);
   /* Il referto per pagina esiste solo se il PDF viene riletto con la botola
      aperta: le pagine non si salvano, negli sviluppi restano solo i segmenti. */
   const [orariPageDiagnostics, setOrariPageDiagnostics] = useState(null);
@@ -595,6 +605,7 @@ export default function App() {
   const [suspendedShiftText, setSuspendedShiftText] = useState('');
   const [suspendedShiftError, setSuspendedShiftError] = useState('');
   const [manualEntryOpen, setManualEntryOpen] = useState(false);
+  const manualEntryRef = useRef(null);
   const manualEntryDate =
     selectedDate instanceof Date && !Number.isNaN(selectedDate.getTime()) ? selectedDate : new Date();
 
@@ -845,6 +856,50 @@ export default function App() {
     return nextDay;
   }
 
+  /* Un cambio turno: quello che il PDF diceva non vale piu', e quello nuovo si
+     inserisce a mano. Il turno si toglie solo dal periodo in uso e dalla copia
+     salvata di questo mese; ricaricare il PDF lo riporta com'era. Subito dopo
+     si apre l'inserimento sullo stesso giorno, che e' quello che si vuole fare. */
+  function removeShift(day) {
+    const iso = day?.iso;
+    if (!iso || !days[iso]) return;
+    const label = dateFormatter.format(day.date || new Date(`${iso}T00:00:00`));
+    if (Object.keys(days).length <= 1) {
+      window.alert('E\' l\'unico giorno caricato: per toglierlo chiudi la Preconoscenza da Altro.');
+      return;
+    }
+    const name = day.l && day.n ? `${day.l} / ${day.n}` : 'di questo giorno';
+    if (!window.confirm(`Vuoi eliminare il turno ${name} del ${label}? Poi puoi inserire quello nuovo.`)) return;
+
+    const nextDays = { ...days };
+    delete nextDays[iso];
+    setDays(nextDays);
+    if (pdfInfo?.dIn) {
+      if (!savePreconoscenza({ ...pdfInfo, days: nextDays })) markStorageFailure('Turno eliminato');
+      refreshHistory();
+    }
+    setSearchResults([]);
+    setSelectedDate(day.date || new Date(`${iso}T00:00:00`));
+    setSearchMessage(`Turno del ${label} eliminato. Inserisci quello nuovo qui sotto.`);
+    setManualEntryOpen(true);
+    setActiveSection('oggi');
+  }
+
+  /* Un cambio turno senza passare dall'eliminazione: il turno vecchio resta
+     dov'e' finche' quello nuovo non viene inserito, e l'inserimento si apre gia'
+     su questo giorno. */
+  function replaceShift(day) {
+    const iso = day?.iso;
+    if (!iso || !days[iso]) return;
+    const date = day.date || new Date(`${iso}T00:00:00`);
+    setSelectedDate(date);
+    setSearchResults([day]);
+    setSearchMessage(`Stai sostituendo il turno del ${dateFormatter.format(date)}. Incolla qui sotto quello nuovo: prende il suo posto.`);
+    setManualEntryOpen(true);
+    setActiveSection('oggi');
+    requestAnimationFrame(() => manualEntryRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' }));
+  }
+
   function insertSuspendedShift() {
     setSuspendedShiftError('');
     const fallbackDate = manualEntryDate;
@@ -1021,6 +1076,8 @@ export default function App() {
         key={displayDay?.iso || shift.date}
         calendarActions={(dayForExport) => buildCalendarActions([dayForExport], `turno-${dayForExport?.iso || 'turno'}.ics`)}
         onAssignTurn={applyCommunicatedShift}
+        onRemoveShift={removeShift}
+        onReplaceShift={replaceShift}
         shift={shift}
       />
     );
@@ -1427,6 +1484,7 @@ export default function App() {
 
               <details
                 className="suspended-shift-disclosure"
+                ref={manualEntryRef}
                 onToggle={(event) => setManualEntryOpen(event.currentTarget.open)}
                 open={manualEntryOpen}
               >
@@ -1684,10 +1742,10 @@ export default function App() {
           {/* La botola: compare solo con ?diag=orari nell'indirizzo. */}
           {diagnosticsOn ? (
             <div className="orari-diagnostics">
-              <pre>{buildOrariReport({ developments, pages: orariPageDiagnostics })}</pre>
+              <pre>{buildOrariReport({ developments, line: diagnosticsLine, pages: orariPageDiagnostics })}</pre>
               <button
                 onClick={() =>
-                  navigator.clipboard?.writeText(buildOrariReport({ developments, pages: orariPageDiagnostics }))
+                  navigator.clipboard?.writeText(buildOrariReport({ developments, line: diagnosticsLine, pages: orariPageDiagnostics }))
                 }
                 type="button"
               >

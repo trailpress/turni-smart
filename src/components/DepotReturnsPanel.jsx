@@ -1,23 +1,26 @@
 import { useEffect, useMemo, useState } from 'react';
 import { getLineDisplayName } from '../constants/depotGerbido.js';
+import { findNearbyTermini } from '../constants/gttTermini.js';
+import { buildBusRadarTarget } from '../utils/busRadar.js';
 import {
   ANY_PLACE,
   formatClock,
   MAX_RIDE_MINUTES,
   RETURN_WINDOW_MINUTES,
   searchReturns,
+  walkingMinutes,
   withDistance,
 } from '../utils/depotReturns.js';
 import {
   readChangePointDirectionsUrl,
   readDepotDirectionsUrl,
   readDepotMapsDirectionsUrl,
-  readNearbyStopsUrl,
   readPosition,
 } from '../utils/nearbyStops.js';
 import { getChangePointLabel, getChangePointStop } from '../constants/changePoints.js';
 import { stripPlaceRole } from '../parserRientri.js';
 import { formatMinutes } from '../utils/timeUtils.js';
+import { BusRadarModal } from './BusRadarPanel.jsx';
 import { Icon } from './Icon.jsx';
 
 // La ricerca e' istantanea: la barra resta visibile il minimo che basta a
@@ -25,9 +28,6 @@ import { Icon } from './Icon.jsx';
 const SEARCH_FEEDBACK_MS = 520;
 
 const UPCOMING_LIMIT = 3;
-
-// Oltre questo si smette di aspettare il GPS e si dice che la posizione non c'e'.
-const GEO_DEADLINE_MS = 12000;
 
 // Il deposito e' sempre lo stesso: sulle schede basta il nome corto.
 const DEPOT_LABEL = 'Gerbido';
@@ -72,6 +72,14 @@ function formatDistance(item) {
   return `a ${distanza} · ${item.walkMinutes} min a piedi`;
 }
 
+/* La stessa distanza, per un capolinea vicino che non e' un rientro da
+   prendere: qui non c'e' un "ci arrivi in tempo", c'e' solo quanto e' vicino. */
+function formatNearbyDistance(meters) {
+  const distanza = meters >= 1000 ? `${(meters / 1000).toFixed(1)} km` : `${meters} m`;
+  const minutes = walkingMinutes(meters);
+  return minutes ? `a ${distanza} · ${minutes} min a piedi` : `a ${distanza}`;
+}
+
 /* La fine della finestra cercata. Il riepilogo diceva solo «dalle 12:13», e da
    li' non si capiva fin dove avesse guardato: adesso dice l'intervallo intero,
    che e' esattamente la domanda a cui sta rispondendo. */
@@ -86,6 +94,52 @@ function formatWindow(windowMinutes) {
   if (windowMinutes < 60) return `${windowMinutes} minuti`;
   const hours = windowMinutes / 60;
   return hours === 1 ? '1 ora' : `${hours} ore`;
+}
+
+/* Il grafico dice il posto dove la corsa finisce e l'ora, non se il mezzo sta
+   passando proprio adesso da dove sei: quella e' la posizione vera del mezzo
+   in questo momento, e un orario stampato non la puo' dare, per quanto lo si
+   incroci con il GPS. Solo un dato in tempo reale risponde a "sta per passare
+   qui" - e BusRadar, l'altra applicazione di chi guida queste linee, mostra i
+   mezzi della linea sulla mappa dal vivo. Qui non si inventa una vicinanza che
+   l'orario da solo non puo' dare: si manda a vedere quella vera. */
+function getReturnBusRadarTarget(item) {
+  return buildBusRadarTarget({ line: item.line, place: item.from });
+}
+
+// Oltre questo si smette di aspettare il GPS e si dice che la posizione non c'e'.
+const GEO_DEADLINE_MS = 12000;
+
+/* Il GPS puo' anche non rispondere mai: sul telefono capita al chiuso, o
+   quando il permesso resta in sospeso senza che nessuno lo sciolga. Senza una
+   scadenza nostra un bottone che aspetta la posizione resta "Leggo la
+   posizione…" per sempre, e da fuori non si distingue da un bottone rotto -
+   e' il difetto dietro "non si apre il localizzatore". Ogni lettura della
+   posizione di questo pannello passa da qui, cosi' nessuna ne resta senza. */
+function withGeoDeadline(promise) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const giveUp = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      reject(new Error('Il GPS non ha risposto in tempo: riprova, se puoi all aperto.'));
+    }, GEO_DEADLINE_MS);
+
+    promise.then(
+      (value) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(giveUp);
+        resolve(value);
+      },
+      (error) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(giveUp);
+        reject(error);
+      },
+    );
+  });
 }
 
 export function DepotReturnsPanel({ developments = {}, places = {}, staleParse = false }) {
@@ -120,6 +174,34 @@ export function DepotReturnsPanel({ developments = {}, places = {}, staleParse =
      raccontarlo: senza uno stato, un GPS che non risponde e un GPS mai chiesto
      si vedono uguali, cioe' non si vedono. */
   const [geoState, setGeoState] = useState('idle');
+  // Le linee vicine si chiedono a parte: non serve impostare orario e finestra
+  // per sapere solo cosa passa qui. Tre stati bastano - non richiesta, in
+  // lettura, richiesta - perche' il risultato, una volta letta la posizione,
+  // sta gia' in `here` e si calcola da li'.
+  const [nearbyAsked, setNearbyAsked] = useState(false);
+  const [nearbyBusy, setNearbyBusy] = useState(false);
+  const [nearbyError, setNearbyError] = useState('');
+  // Il rientro di cui si sta guardando la mappa dal vivo: uno solo alla
+  // volta, come lo sviluppo turno.
+  const [mapItem, setMapItem] = useState(null);
+
+  function findNearby() {
+    setNearbyAsked(true);
+    setNearbyError('');
+    // La posizione puo' essere gia' nota - da una ricerca fatta prima - e in
+    // quel caso non c'e' niente da chiedere di nuovo al telefono.
+    if (here) return;
+    setNearbyBusy(true);
+    withGeoDeadline(readPosition())
+      .then((position) => {
+        setHere(position);
+        setGeoState('ok');
+      })
+      .catch((error) => setNearbyError(error.message))
+      .finally(() => setNearbyBusy(false));
+  }
+
+  const nearbyTermini = useMemo(() => (here ? findNearbyTermini(here) : []), [here]);
 
   // Due link diversi, uno solo alla volta: le fermate intorno, oppure il
   // percorso in mezzi fino al deposito calcolato sulla rete GTT vera.
@@ -127,7 +209,7 @@ export function DepotReturnsPanel({ developments = {}, places = {}, staleParse =
     setGeoMessage('');
     setPositionLink(null);
     setGeoBusy(kind);
-    reader()
+    withGeoDeadline(reader())
       .then((url) => setPositionLink({ kind, url }))
       .catch((error) => setGeoMessage(error.message))
       .finally(() => setGeoBusy(''));
@@ -161,30 +243,12 @@ export function DepotReturnsPanel({ developments = {}, places = {}, staleParse =
     setSearching(true);
     setGeoState('reading');
 
-    /* Il GPS puo' anche non rispondere mai: sul telefono capita al chiuso e
-       quando il permesso resta in sospeso. Senza una scadenza nostra il
-       pannello direbbe "cerco dove sei" per sempre, che e' peggio di dire che
-       la posizione non c'e'. */
-    let settled = false;
-    const giveUp = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      setHere(null);
-      setGeoState('off');
-    }, GEO_DEADLINE_MS);
-
-    readPosition()
+    withGeoDeadline(readPosition())
       .then((position) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(giveUp);
         setHere(position);
         setGeoState('ok');
       })
       .catch(() => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(giveUp);
         setHere(null);
         setGeoState('off');
       });
@@ -233,6 +297,7 @@ export function DepotReturnsPanel({ developments = {}, places = {}, staleParse =
   function renderCard(item) {
     const stop = getChangePointStop(item.from, { line: item.line });
     const line = getLineDisplayName(item.line);
+    const mapTarget = getReturnBusRadarTarget(item);
     return (
       <article
         className={`depot-return-card${item.reachable === false ? ' depot-return-card--far' : ''}`}
@@ -241,9 +306,27 @@ export function DepotReturnsPanel({ developments = {}, places = {}, staleParse =
         {/* La pillola gialla e' il numero della linea. Senza numero sarebbe una
             macchia gialla vuota, che non dice ne' cosa prendere ne' che il dato
             manca: in quel caso lo si scrive. I tratti si dicono solo quando
-            sono piu' di uno. */}
+            sono piu' di uno. Quando si sa dove cercarla, la pillola si tocca:
+            apre la mappa dal vivo di BusRadar, per vedere se il mezzo sta
+            passando davvero qui vicino - cosa che l'orario da solo non dice. */}
         <p className="depot-return-card__head" title={item.route}>
-          {line ? <strong>{line}</strong> : <span>linea non indicata sul grafico</span>}
+          {line ? (
+            mapTarget ? (
+              <button
+                className="depot-return-card__line"
+                onClick={() => setMapItem(item)}
+                title={mapTarget.title}
+                type="button"
+              >
+                <Icon name="mapPin" size={12} />
+                {line}
+              </button>
+            ) : (
+              <strong>{line}</strong>
+            )
+          ) : (
+            <span>linea non indicata sul grafico</span>
+          )}
           {item.direct ? '' : `${item.legs.length} tratti`}
         </p>
         {/* I due orari sono l'uno il passaggio alla palina dove si sale e
@@ -436,54 +519,62 @@ export function DepotReturnsPanel({ developments = {}, places = {}, staleParse =
             <Icon name="mapPin" size={18} />
             {geoState === 'reading' ? 'Leggo la posizione…' : 'Trova rientri da qui'}
           </button>
-          {positionLink?.kind === 'stops' ? (
-            <a
-              className="small-button depot-returns-nearby-link"
-              href={positionLink.url}
-              onClick={() => setPositionLink(null)}
-              rel="noopener noreferrer"
-              target="_blank"
-            >
-              <Icon name="mapPin" size={18} />
-              Apri la mappa delle fermate
-            </a>
-          ) : (
-            <button
-              className="small-button"
-              disabled={Boolean(geoBusy)}
-              onClick={() => openWithPosition(readNearbyStopsUrl, 'stops')}
-              title="Trova le fermate intorno a dove sei adesso, per vedere quali linee ci passano"
-              type="button"
-            >
-              <Icon name="mapPin" size={18} />
-              {geoBusy === 'stops' ? 'Leggo la posizione…' : 'Cosa passa qui vicino'}
-            </button>
-          )}
-          {positionLink?.kind === 'depot' ? (
-            <a
-              className="small-button depot-returns-nearby-link"
-              href={positionLink.url}
-              onClick={() => setPositionLink(null)}
-              rel="noopener noreferrer"
-            >
-              <Icon name="route" size={18} />
-              Apri il percorso nell&apos;app Moovit
-            </a>
-          ) : (
-            <button
-              className="small-button"
-              disabled={Boolean(geoBusy)}
-              onClick={() => openWithPosition(readDepotDirectionsUrl, 'depot')}
-              title="Linee, orari e cambi per arrivare al deposito da dove sei adesso, nell'app Moovit"
-              type="button"
-            >
-              <Icon name="route" size={18} />
-              {geoBusy === 'depot' ? 'Leggo la posizione…' : 'Come arrivo al Gerbido'}
-            </button>
-          )}
         </div>
 
       </form>
+
+      {/* Un solo bottone principale, non tre pillole uguali una accanto
+          all'altra: "Cosa passa qui vicino" e "Come arrivo al Gerbido"
+          usavano lo stesso blu e la stessa forma di "Trova rientri da qui", e
+          si leggevano come tre varianti della stessa cosa invece che tre
+          risposte diverse. "Come arrivo al Gerbido" c'era gia' anche nel
+          ripiego qui sotto, per quando davvero serve: qui sopra era solo
+          ripetuto. "Cosa passa qui vicino" resta, ma come link di testo - un
+          ripiego leggero, non un secondo bottone da scegliere. */}
+      <button
+        className="depot-returns-nearby-toggle"
+        disabled={nearbyBusy}
+        onClick={findNearby}
+        title="Le linee del Gerbido il cui capolinea e' vicino a dove sei adesso"
+        type="button"
+      >
+        <Icon name="mapPin" size={14} />
+        {nearbyBusy ? 'Leggo la posizione…' : 'Cosa passa qui vicino'}
+      </button>
+
+      {/* La risposta a "Cosa passa qui vicino", subito qui sotto il bottone:
+          niente da aprire, niente secondo tocco. Un capolinea condiviso da piu'
+          linee - Bertola dalla 58 e dalla 58/, Cattaneo dalla 5 e dalla 71 -
+          compare una volta sola con tutte le sue linee. */}
+      {nearbyAsked ? (
+        <div className="depot-returns-nearby">
+          {nearbyBusy ? (
+            <p className="depot-returns-geo depot-returns-geo--off">
+              <Icon name="mapPin" size={14} />
+              Cerco dove sei…
+            </p>
+          ) : nearbyError ? (
+            <p className="depot-returns-message">{nearbyError}</p>
+          ) : nearbyTermini.length ? (
+            <ul className="depot-returns-nearby__list">
+              {nearbyTermini.map((item) => (
+                <li key={item.code}>
+                  <strong>{item.lines.map((line) => getLineDisplayName(line)).join(' · ')}</strong>
+                  <span>
+                    {item.name} · palina {item.code}
+                  </span>
+                  <span>{formatNearbyDistance(item.meters)}</span>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="depot-returns-message">
+              Nessun capolinea del Gerbido entro due chilometri e mezzo da qui: qui vicino non passa nessuna delle
+              linee del deposito.
+            </p>
+          )}
+        </div>
+      ) : null}
 
       {searching ? (
         <div className="depot-returns-progress" role="status">
@@ -502,6 +593,15 @@ export function DepotReturnsPanel({ developments = {}, places = {}, staleParse =
         <p className="depot-returns-message">Criteri cambiati: premi Trova rientri da qui per aggiornare.</p>
       ) : null}
 
+      {/* Una lettura fatta prima della correzione del 22 ottobre (la 39 feriale
+          perdeva meta' dei rientri) non si corregge da sola: serve rileggere il
+          PDF. Lo si dice, invece di lasciare un elenco corto senza spiegazione. */}
+      {result.graphicLoaded && staleParse ? (
+        <p className="depot-returns-message">
+          Gli orari in uso sono stati letti da una versione precedente dell&apos;app, che perdeva alcuni rientri. Ricarica il
+          PDF degli orari per averli tutti.
+        </p>
+      ) : null}
       {/* Cosa ha fatto il GPS, detto sempre: e' l'unica cosa che spiega perche'
           un elenco e' ordinato per vicinanza e un altro no. Anche l'attesa va
           detta, perche' il telefono ci mette qualche secondo e nel frattempo
@@ -615,6 +715,15 @@ export function DepotReturnsPanel({ developments = {}, places = {}, staleParse =
             </button>
           )}
         </div>
+      ) : null}
+
+      {mapItem ? (
+        <BusRadarModal
+          onClose={() => setMapItem(null)}
+          subtitle={`${mapItem.departure} - ${mapItem.arrival} · ${placeLabel(mapItem.from)} → ${DEPOT_LABEL}`}
+          target={getReturnBusRadarTarget(mapItem)}
+          title={`Linea ${getLineDisplayName(mapItem.line)}`}
+        />
       ) : null}
 
     </section>

@@ -219,6 +219,210 @@ function detectGt(text, previousGt = '') {
   return { gt: gt || previousGt, ver: '' };
 }
 
+/* Due tratti dello stesso conducente non si sovrappongono: se il secondo parte
+   mentre il primo e' ancora in corso, uno dei due e' di un altro turno. Un
+   tratto che attraversa la mezzanotte (fine prima dell'inizio) non si
+   confronta, perche' il testo non dice a quale giorno appartiene. */
+function overlapsInTime(first, second) {
+  const firstStart = timeToMinutes(first.start);
+  const firstEnd = timeToMinutes(first.end);
+  const secondStart = timeToMinutes(second.start);
+  if (firstEnd < firstStart) return false;
+  return secondStart >= firstStart && secondStart < firstEnd;
+}
+
+function hasOverlap(sortedSegments) {
+  return sortedSegments.some((segment, index) => index > 0 && overlapsInTime(sortedSegments[index - 1], segment));
+}
+
+/* Tiene i tratti che possono stare nello stesso turno e scarta quelli che si
+   sovrappongono a uno gia' tenuto. Non aggiunge niente: al piu' lo sviluppo
+   resta incompleto, mai mescolato con quello di un altro turno. */
+function dropOverlaps(sortedSegments) {
+  const kept = [];
+  sortedSegments.forEach((segment) => {
+    const last = kept[kept.length - 1];
+    if (last && overlapsInTime(last, segment)) return;
+    kept.push(segment);
+  });
+  return kept;
+}
+
+/* Una riga di turno, ovunque stia nel testo: l'etichetta («56 301», quando c'e'),
+   il tratto, e in coda alla prima riga di ogni turno il «tempo netto di guida»
+   seguito dalle ore ordinarie e dallo straordinario. */
+const ROW_ITEM_RE =
+  /(?:([A-Z0-9()]{1,6})\s+(\d{1,3})\s+)?([A-Z0-9()]{1,6})\s*\/\s*(\d+)\s+(\d{2})[.:](\d{2})\s+([A-Z]{2,4})\s+([AR-])\s+(\d{2})[.:](\d{2})\s+([A-Z]{2,4})(?:\s+(\d{2})[.:](\d{2})\s+\d{2}[.:]\d{2}(?:\s+(?:-+|\d{2}[.:]\d{2}))?)?/gi;
+const MAX_TAIL_GAP = 12 * 60;
+const TAIL_WINDOW = 14;
+
+function itemMinutes(item) {
+  return (item.endMinutes - item.startMinutes + 1440) % 1440;
+}
+
+/* Fra la fine di un tratto e l'inizio del successivo, mai piu' di dodici ore e
+   mai all'indietro: un tratto che comincia prima che il precedente finisca non
+   e' dello stesso turno. */
+function gapBetween(previousEnd, nextStart) {
+  return (nextStart - previousEnd + 1440) % 1440;
+}
+
+function chainSolutions(head, tails, need) {
+  const solutions = [];
+
+  function walk(previousEnd, remaining, chosen) {
+    if (chosen.length && Math.abs(remaining) <= 1) {
+      solutions.push(chosen);
+      return;
+    }
+    if (chosen.length >= 3) return;
+    tails.forEach((tail) => {
+      if (chosen.includes(tail)) return;
+      const gap = gapBetween(previousEnd, tail.startMinutes);
+      if (gap > MAX_TAIL_GAP) return;
+      const duration = itemMinutes(tail);
+      if (duration > remaining + 1) return;
+      walk(tail.startMinutes + duration, remaining - duration, [...chosen, tail]);
+    });
+  }
+
+  walk(head.endMinutes, need, []);
+  return solutions;
+}
+
+/* Il testo della pagina dei turni non esce sempre nello stesso ordine. Sul Mac
+   va dall'alto in basso: l'etichetta, poi le righe di continuazione. Sull'iPhone
+   (referto del 22 ottobre) va dal basso in alto, con le continuazioni *prima*
+   della riga che ha l'etichetta, e per di piu' la tabella di San Paolo e quella
+   del Gerbido condividono le righe. Il parser attacca le continuazioni a
+   quello che ha letto per ultimo: sull'iPhone il tratto delle 14:58 della 056
+   finiva sotto il 058, e uno sviluppo su due usciva mescolato.
+   Qui l'ordine non si presume: ogni continuazione va al turno il cui tempo
+   netto di guida - scritto in coda alla sua prima riga - torna con la somma delle
+   durate dei suoi tratti, in successione di tempo. Se la pagina non regge a
+   questo controllo il testo resta com'e'. */
+function reassembleTurnRows(text) {
+  const none = { text, stats: null };
+  const rawLines = String(text || '').split('\n');
+  const items = [];
+  const otherLines = [];
+
+  rawLines.forEach((line, lineIndex) => {
+    const matches = [...line.toUpperCase().matchAll(ROW_ITEM_RE)];
+    if (!matches.length) {
+      otherLines.push(line);
+      return;
+    }
+    matches.forEach((m) => {
+      items.push({
+        order: items.length,
+        lineIndex,
+        label: m[1] && m[2] ? `${m[1]} ${m[2]}` : '',
+        startMinutes: Number(m[5]) * 60 + Number(m[6]),
+        endMinutes: Number(m[9]) * 60 + Number(m[10]),
+        net: m[12] === undefined ? null : Number(m[12]) * 60 + Number(m[13]),
+        text: m[0].trim(),
+      });
+    });
+  });
+
+  const heads = items.filter((item) => item.net !== null);
+  const tails = items.filter((item) => item.net === null);
+  if (heads.length < 2 || heads.some((head) => !head.label)) return none;
+
+  const candidatesFor = (head, used) =>
+    tails
+      .filter((tail) => !used.has(tail) && Math.abs(tail.order - head.order) <= TAIL_WINDOW)
+      .sort((a, b) => Math.abs(a.order - head.order) - Math.abs(b.order - head.order));
+
+  const assigned = new Map();
+  const used = new Set();
+  const pending = new Set(heads);
+  let failed = 0;
+
+  heads.forEach((head) => {
+    if (Math.abs(head.net - itemMinutes(head)) <= 1) {
+      assigned.set(head, []);
+      pending.delete(head);
+    }
+  });
+
+  /* Prima i turni con una sola soluzione, poi, a parita', la piu' vicina: cosi'
+     una continuazione non viene rubata da un turno che ne ha altre. */
+  while (pending.size) {
+    const options = [...pending].map((head) => ({
+      head,
+      solutions: chainSolutions(head, candidatesFor(head, used), head.net - itemMinutes(head)),
+    }));
+    const solved = options.filter((option) => option.solutions.length);
+    if (!solved.length) {
+      failed = pending.size;
+      break;
+    }
+    const distance = (solution, head) => solution.reduce((sum, tail) => sum + Math.abs(tail.order - head.order), 0);
+    const unique = solved.find((option) => option.solutions.length === 1);
+    const choice =
+      unique ||
+      solved.sort((a, b) => distance(a.solutions[0], a.head) - distance(b.solutions[0], b.head))[0];
+    const best = choice.solutions.slice().sort((a, b) => distance(a, choice.head) - distance(b, choice.head))[0];
+    assigned.set(choice.head, best);
+    best.forEach((tail) => used.add(tail));
+    pending.delete(choice.head);
+  }
+
+  const orphans = tails.filter((tail) => !used.has(tail)).length;
+  const stats = { heads: heads.length, failed, orphans };
+  /* Qualche turno senza prova (un netto che non e' la somma: succede) non
+     butta la pagina; se sono troppi, la lettura non e' attendibile e il testo
+     resta com'e'. Le righe senza turno si scartano: attaccarle a quello letto
+     per ultimo e' proprio il difetto. */
+  if (failed + orphans > Math.max(1, Math.floor(heads.length * 0.15))) return { text, stats };
+
+  const rebuilt = [];
+  heads.forEach((head) => {
+    rebuilt.push(head.text);
+    (assigned.get(head) || [])
+      .slice()
+      .sort((a, b) => gapBetween(head.endMinutes, a.startMinutes) - gapBetween(head.endMinutes, b.startMinutes))
+      .forEach((tail) => rebuilt.push(tail.text));
+  });
+
+  const result = [...otherLines, ...rebuilt].join('\n');
+  return { text: result, stats };
+}
+
+/* Quando il codice del turno non si legge davanti alla riga, il tratto si
+   attacca al turno che lo precede nel testo: due turni diversi finiscono nello
+   stesso sviluppo. Il segno e' che i tratti si sovrappongono nel tempo. Li si
+   separa in riprese distinte, cosi' chi sceglie lo sviluppo non li mescola.
+   Si fa a lettura finita perche' i due parser aggiungono in ordini diversi. */
+function separateOverlappingRuns(developments) {
+  Object.entries(developments).forEach(([key, segments]) => {
+    if (isGraphicKey(key)) return;
+    const byRun = new Map();
+    segments.forEach((segment) => {
+      const run = segment.run_id === undefined ? '_' : String(segment.run_id);
+      byRun.set(run, [...(byRun.get(run) || []), segment]);
+    });
+    let nextRun = Math.max(0, ...segments.map((segment) => Number(segment.run_id) || 0)) + 1;
+    byRun.forEach((group) => {
+      if (!hasOverlap(sortSegments(group))) return;
+      const lanes = [];
+      sortSegments(group).forEach((segment) => {
+        const lane = lanes.find((items) => !overlapsInTime(items[items.length - 1], segment));
+        if (lane) lane.push(segment);
+        else lanes.push([segment]);
+      });
+      lanes.slice(1).forEach((lane) => {
+        lane.forEach((segment) => {
+          segment.run_id = nextRun;
+        });
+        nextRun += 1;
+      });
+    });
+  });
+}
+
 function addSegment(developments, code, segment) {
   developments[code] = developments[code] || [];
   const exists = developments[code].some(
@@ -233,8 +437,11 @@ function addSegment(developments, code, segment) {
   if (!exists) developments[code].push(segment);
 }
 
+/* In coda alla prima riga di ogni turno il PDF scrive il tempo netto di guida:
+   si conserva (`netMinutes`) perche' e' il controllo con cui si verifica che i
+   tratti letti siano davvero quelli del turno. */
 const TABLE_SEGMENT_RE =
-  /([A-Z0-9/()]+)\s*\/\s*(\d+)\s+(\d{2}[.:]\d{2})\s+([A-Z]{2,4})\s+([AR-])\s+(\d{2}[.:]\d{2})\s+([A-Z]{2,4})/i;
+  /([A-Z0-9/()]+)\s*\/\s*(\d+)\s+(\d{2}[.:]\d{2})\s+([A-Z]{2,4})\s+([AR-])\s+(\d{2}[.:]\d{2})\s+([A-Z]{2,4})(?:\s+(\d{2})[.:](\d{2})\s+\d{2}[.:]\d{2})?/i;
 const TABLE_CONTINUATION_RE =
   /^([A-Z0-9/()]+)\s+(?:\/\s*)?(\d+)\s+(\d{2}[.:]\d{2})\s+([A-Z]{2,4})\s+([AR-])\s+(\d{2}[.:]\d{2})\s+([A-Z]{2,4})/i;
 
@@ -274,6 +481,10 @@ function parseOrariTableRows(text, gt, ver, developments, tableState) {
         ver,
         run_id: state.currentRun || 1,
       };
+      if (segmentMatch[8] !== undefined) {
+        const net = Number(segmentMatch[8]) * 60 + Number(segmentMatch[9]);
+        if (Number.isFinite(net) && net > 0) segment.netMinutes = net;
+      }
 
       addSegment(developments, state.currentCode, segment);
     });
@@ -304,7 +515,6 @@ export function parseOrariPageLines(text, gt, ver, developments, tableState = nu
       runCounters[normalizedCode] = (runCounters[normalizedCode] || 0) + 1;
       currentRunByCode[normalizedCode] = runCounters[normalizedCode];
     }
-
     segment.run_id = currentRunByCode[normalizedCode];
     segment.turnoVettura = segment.vett || normalizedCode;
     addSegment(developments, normalizedCode, segment);
@@ -414,7 +624,9 @@ export function parseOrari(pagesText, { diagnostics = null, places = null } = {}
   let lastGt = '';
   const tableStateByService = {};
 
-  pages.forEach((pageText, index) => {
+  pages.forEach((rawPageText, index) => {
+    const reassembled = reassembleTurnRows(rawPageText);
+    const pageText = reassembled.text;
     const { gt, ver } = detectGt(pageText, lastGt);
     if (gt) lastGt = gt;
     const resolved = gt || lastGt || 'TUTTI';
@@ -423,7 +635,7 @@ export function parseOrari(pagesText, { diagnostics = null, places = null } = {}
       /* Cosa la pagina dice di se', senza eredita': quando e' vuoto la pagina
          non e' stata riconosciuta e sta prendendo il tipo da quella prima. */
       const own = detectGt(pageText, '');
-      diagnostics.push({ gt: resolved, own: own.gt, page: index + 1, ver: own.ver });
+      diagnostics.push({ gt: resolved, own: own.gt, page: index + 1, ver: own.ver, realigned: pageText !== rawPageText, rows: reassembled.stats, text: rawPageText });
     }
 
     const serviceKey = `${resolved}|${ver || ''}`;
@@ -466,6 +678,7 @@ export function parseOrari(pagesText, { diagnostics = null, places = null } = {}
 
     if (diagnostics) {
       const entry = diagnostics[diagnostics.length - 1];
+      entry.line = line;
       entry.returns = returns.length;
       entry.exits = exits.length;
       /* Una pagina che ha i marcatori del grafico ma non produce rientri o
@@ -479,6 +692,7 @@ export function parseOrari(pagesText, { diagnostics = null, places = null } = {}
     }
   });
 
+  separateOverlappingRuns(developments);
   return developments;
 }
 
@@ -553,23 +767,6 @@ function isItalianHoliday(date) {
   const easterMonday = easterDate(year);
   easterMonday.setDate(easterMonday.getDate() + 1);
   return date.getMonth() === easterMonday.getMonth() && date.getDate() === easterMonday.getDate();
-}
-
-/* I tratti fra cui si cerca lo sviluppo di un turno: quelli dei turni, non
-   quelli del grafico di servizio.
-
-   Rientri e uscite stanno nella stessa mappa sotto chiavi che nessun turno puo'
-   avere, e la scheda di un turno non le pesca per chiave. Ma tre ricerche - il
-   percorso esatto, il completamento nella finestra e il ripiego a punteggio -
-   guardavano tutti i valori della mappa senza guardarne le chiavi, e da quando
-   il grafico viene letto (→ `decisioni/0001` e `0010`) ci trovavano dentro
-   anche i trasferimenti da e per il deposito: un turno poteva ritrovarsi come
-   sviluppo un rientro solo, cioe' un tratto al posto di due, e la scheda del
-   giorno smetteva di mostrarlo. */
-function turnSegments(developments) {
-  return Object.entries(developments || {})
-    .filter(([key]) => !isGraphicKey(key))
-    .flatMap(([, segments]) => segments || []);
 }
 
 function pickRun(segments, preShift) {
@@ -687,6 +884,16 @@ function pickBestWindowChain(segments, preShift) {
     })
     .filter((item) => item.reachesEnd)
     .sort((a, b) => b.covered - a.covered || a.gaps - b.gaps || b.count - a.count)[0]?.chain || [];
+}
+
+/* I rientri e le uscite stanno nella stessa mappa degli sviluppi, sotto chiavi
+   che nessun turno puo' avere (RIENTRI 56 ..., USCITE 56 ...): non sono tratti
+   di turno e non devono finire in uno sviluppo, nemmeno quando un orario e un
+   posto sembrano combaciare. */
+function turnSegments(developments) {
+  return Object.entries(developments || {})
+    .filter(([key]) => !isGraphicKey(key))
+    .flatMap(([, segments]) => segments || []);
 }
 
 function findExactShiftPath(developments, line, date, preShift) {
@@ -887,14 +1094,20 @@ function buildCommunicatedSegment(preShift) {
   ];
 }
 
-export function getDevSegments(developments, line, shiftNumber, date, preShift = null) {
+function resolveDevSegments(developments, line, shiftNumber, date, preShift) {
   const keys = buildDevKeyVariants(line, shiftNumber);
   const matchedKey = keys.find((key) => developments?.[key]?.length);
   const allSegments = matchedKey ? developments[matchedKey] : [];
   const filtered = allSegments.filter((segment) => matchesServiceDay(segment.gt, date));
   const candidates = allSegments.length ? pickRun(filtered.length ? filtered : allSegments, preShift) : [];
-  const sortedCandidates = sortSegments(candidates);
-  if (coversPreShift(sortedCandidates, preShift) || shouldKeepFullDevelopment(sortedCandidates, preShift)) return sortedCandidates;
+  const sortedAll = sortSegments(candidates);
+  /* Le letture salvate prima della correzione del parser hanno gia' i tratti
+     di piu' turni nello stesso sviluppo. Con una sovrapposizione la scorciatoia
+     "tieni tutto" non vale: si riparte da quelli compatibili e, se non
+     arrivano a fine turno, si ricostruisce dagli estremi della preconoscenza. */
+  const mixed = hasOverlap(sortedAll);
+  const sortedCandidates = mixed ? dropOverlaps(sortedAll) : sortedAll;
+  if (coversPreShift(sortedCandidates, preShift) || (!mixed && shouldKeepFullDevelopment(sortedCandidates, preShift))) return sortedCandidates;
 
   const exactPath = findExactShiftPath(developments, line, date, preShift);
   if (exactPath.length) return sortSegments(exactPath);
@@ -911,6 +1124,11 @@ export function getDevSegments(developments, line, shiftNumber, date, preShift =
 
   if (sortedCandidates.length) return sortedCandidates;
   return buildCommunicatedSegment(preShift);
+}
+
+export function getDevSegments(developments, line, shiftNumber, date, preShift = null) {
+  const resolved = resolveDevSegments(developments, line, shiftNumber, date, preShift);
+  return hasOverlap(resolved) ? dropOverlaps(resolved) : resolved;
 }
 
 export function summarizeDevelopments(developments) {

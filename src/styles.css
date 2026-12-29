@@ -1970,6 +1970,17 @@ select:focus-visible {
   color: #fff;
 }
 
+.shift-badge--late {
+  background: #e65100;
+  color: #fff;
+}
+
+.shift-rest-note {
+  margin: 6px 0 0;
+  font-weight: 700;
+  color: #ffb74d;
+}
+
 .shift-route {
   display: grid;
   grid-template-columns: minmax(118px, max-content) minmax(0, 1fr) minmax(118px, max-content);
@@ -2176,6 +2187,12 @@ select:focus-visible {
   border: 1px solid rgba(141, 216, 255, 0.3);
   background: rgba(141, 216, 255, 0.12);
   color: #d9ecff;
+}
+
+.inline-action--danger {
+  border: 1px solid rgba(255, 138, 128, 0.5);
+  background: rgba(198, 40, 40, 0.22);
+  color: #ffd2cc;
 }
 
 .inline-action--gtt {
@@ -2815,7 +2832,6 @@ select:focus-visible {
 
 /* Il link pronto deve leggersi come "tocca qui": bordo giallo e niente
    sottolineatura, ma resta un <a> per aprirsi col gesto dell'utente. */
-.depot-returns-nearby-link,
 a.inline-action {
   display: inline-flex;
   align-items: center;
@@ -2860,6 +2876,29 @@ a.inline-action--gtt {
   font-weight: 900;
   padding: 4px 0;
   text-decoration: underline;
+}
+
+/* "Cosa passa qui vicino" e' un ripiego leggero, non un secondo bottone
+   principale: stesso trattamento del link "ci arrivo in tempo?" sulle schede,
+   non della pillola blu di "Trova rientri da qui". Tre pillole identiche una
+   accanto all'altra si leggevano come tre varianti della stessa domanda. */
+.depot-returns-nearby-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  justify-self: start;
+  border: 0;
+  background: none;
+  color: var(--cyan);
+  cursor: pointer;
+  font-size: 0.8rem;
+  font-weight: 900;
+  padding: 4px 0;
+  text-decoration: underline;
+}
+
+.depot-returns-nearby-toggle svg {
+  color: var(--yellow);
 }
 
 .depot-returns-lines {
@@ -2997,6 +3036,45 @@ a.inline-action--gtt {
   font-variant-numeric: tabular-nums;
 }
 
+/* La risposta a "Cosa passa qui vicino": stessa lingua visiva delle prossime
+   corse qui sopra, perche' e' la stessa cosa - un elenco di righe compatte -
+   ma senza il bordo tratteggiato, per non sembrare un contenitore in attesa. */
+.depot-returns-nearby {
+  display: grid;
+  gap: 6px;
+}
+
+.depot-returns-nearby__list {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.depot-returns-nearby__list li {
+  display: grid;
+  grid-template-columns: minmax(88px, 0.7fr) minmax(110px, 0.9fr) minmax(120px, 1fr);
+  gap: var(--s2);
+  align-items: center;
+  min-height: 40px;
+  border-radius: 10px;
+  background: rgba(16, 43, 69, 0.58);
+  padding: 6px 10px;
+}
+
+.depot-returns-nearby__list strong {
+  color: #ffffff;
+  font-size: 0.88rem;
+}
+
+.depot-returns-nearby__list span {
+  color: var(--muted);
+  font-size: 0.8rem;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}
+
 /* Tre righe e basta: chi e da dove, quando parte e quando arriva, il contorno.
    Ogni dato compare una volta sola. */
 .depot-return-card {
@@ -3031,6 +3109,30 @@ a.inline-action--gtt {
   font-weight: 950;
   text-align: center;
   padding: 3px 10px;
+}
+
+/* La stessa pillola, ma un bottone: quando si sa dove cercare il mezzo su
+   BusRadar, la linea si tocca. L'icona dentro dice che c'e' altro sotto,
+   senza aggiungere una riga alla scheda - che ne ha gia' tre, e bastano. */
+.depot-return-card__line {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 38px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--yellow);
+  color: #04243f;
+  cursor: pointer;
+  font-size: 0.9rem;
+  font-weight: 950;
+  text-align: center;
+  padding: 3px 10px 3px 8px;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.depot-return-card__line:active {
+  filter: brightness(0.94);
 }
 
 /* Ogni orario porta sotto il posto a cui si riferisce: il primo e' il passaggio
@@ -4802,6 +4904,12 @@ a.inline-action--gtt {
   color: #e6d8ff;
 }
 
+.overview-tag--late {
+  border-color: #ff9800;
+  background: rgba(230, 81, 0, 0.55);
+  color: #fff;
+}
+
 .overview-tag--warning {
   border-color: var(--yellow);
   background: rgba(255, 209, 0, 0.24);
@@ -5386,6 +5494,15 @@ a.inline-action--gtt {
   }
 
   .depot-returns-upcoming li span:last-child {
+    grid-column: 1 / -1;
+  }
+
+  .depot-returns-nearby__list li {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 2px 10px;
+  }
+
+  .depot-returns-nearby__list li span:last-child {
     grid-column: 1 / -1;
   }
 
@@ -6028,4 +6145,95 @@ a.inline-action--gtt {
   color: var(--muted);
   font-size: 0.72rem;
   line-height: 1.5;
+}
+
+/* I tre numeri della card, ognuno con la sua etichetta: durata, quanto manca
+   all'attacco, quanto e' passato dal turno prima. */
+.shift-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(104px, 1fr));
+  gap: 8px;
+  width: 100%;
+}
+
+.shift-fact {
+  display: grid;
+  gap: 2px;
+  padding: 8px 10px;
+  border: 1px solid rgba(141, 216, 255, 0.28);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.shift-fact small {
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  color: #bcd8f5;
+}
+
+.shift-fact strong {
+  font-size: 1.08rem;
+  color: #fff;
+}
+
+.shift-fact--rest-late {
+  border-color: #ff9800;
+  background: rgba(230, 81, 0, 0.5);
+}
+
+.shift-fact--rest-short {
+  border-color: #ff8a80;
+  background: rgba(198, 40, 40, 0.5);
+}
+
+.inline-action--replace {
+  border: 1px solid rgba(255, 209, 0, 0.55);
+  background: rgba(255, 209, 0, 0.16);
+  color: #ffe9a0;
+}
+
+/* Il controllo dello sviluppo in «Linee»: i tratti letti contro il tempo netto
+   di guida scritto sul PDF. */
+.line-development-block {
+  display: grid;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.line-development-block h4 {
+  margin: 0;
+  font-size: 0.95rem;
+  color: #bcd8f5;
+}
+
+.line-development-check {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 10px;
+  font-weight: 700;
+  line-height: 1.35;
+  border: 1px solid rgba(141, 216, 255, 0.28);
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.line-development-check--ok {
+  border-color: #43a047;
+  background: rgba(67, 160, 71, 0.25);
+}
+
+.line-development-check--mismatch,
+.line-development-check--mixed {
+  border-color: #ff9800;
+  background: rgba(230, 81, 0, 0.4);
+}
+
+.line-development-warning {
+  margin: 10px 0 0;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid #ff9800;
+  background: rgba(230, 81, 0, 0.3);
+  font-weight: 700;
 }

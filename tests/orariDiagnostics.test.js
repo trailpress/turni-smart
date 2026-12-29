@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { parseOrari } from '../src/parserOrari.js';
 import {
   buildOrariReport,
+  findLostGraphicData,
   compareReturnsAndExits,
   countExits,
   summarizeByGt,
@@ -205,4 +206,117 @@ test('quando i conti tornano il referto lo dice, invece di tacere', () => {
     },
   });
   assert.match(report, /conti confrontabili su tutte le linee/);
+});
+
+test('il referto elenca gli sviluppi con tratti sovrapposti, con vettura e ripresa', () => {
+  const seg = (start, end, vett, run_id) => ({ start, end, loc_s: 'SIRA', loc_e: 'SIRA', vett, run_id, gt: 'LUN - VEN' });
+  const developments = {
+    '56 56': [seg('11:08', '13:37', '13', 4), seg('11:56', '13:49', '14', 9), seg('14:58', '18:23', '6', 4)],
+    '56 58': [seg('08:08', '12:41', '8', 5), seg('13:45', '15:43', '11', 5)],
+  };
+  const report = buildOrariReport({ developments });
+
+  assert.match(report, /sviluppi con tratti sovrapposti: 1/);
+  assert.match(report, /56 56 "LUN - VEN": 11:08-13:37 SIRA>SIRA v13 #4 \| 11:56-13:49 SIRA>SIRA v14 #9/);
+  assert.doesNotMatch(report, /56 58 "LUN - VEN"/);
+});
+
+test('senza sovrapposizioni il referto lo dice', () => {
+  const developments = { '56 58': [{ start: '08:08', end: '12:41', loc_s: 'SIRA', loc_e: 'SIRA', gt: 'LUN - VEN' }] };
+  assert.match(buildOrariReport({ developments }), /sviluppi con tratti sovrapposti: nessuno/);
+});
+
+test('il referto dice su quante pagine le righe dei turni sono state riassemblate', () => {
+  const dalBasso = [
+    '56 / 6 14.58 SIRA R 18.23 SIRA',
+    '56 056 56 / 13 11.08 SIRA R 13.37 SIRA 05.54 05.54 -----',
+    '56 / 11 13.45 SIRA A 15.43 SIRA',
+    '56 058 56 / 8 08.08 SIRA A 12.41 SIRA 06.31 06.31 -----',
+  ].join('\n');
+  const diagnostics = [];
+  const developments = parseOrari(
+    ['GTT gruppo 56 - LUN - VEN - Versione B06\n05 101 5 / 1 04.48 GERB - 10.15 CATT', 'GTT gruppo 56 - LUN - VEN - Versione B06\n' + dalBasso],
+    { diagnostics },
+  );
+  const report = buildOrariReport({ developments, pages: diagnostics });
+
+  assert.match(report, /righe dei turni riassemblate su 1 pagine \(p2\)/);
+  assert.match(buildOrariReport({ developments, pages: [{ gt: 'LUN - VEN', own: 'LUN - VEN', page: 1 }] }), /riassemblate: nessuna pagina/);
+});
+
+test('il referto mostra il testo grezzo vicino al primo sviluppo mescolato', () => {
+  const seg = (start, end, vett, run_id) => ({ start, end, loc_s: 'SIRA', loc_e: 'SIRA', vett, run_id, gt: 'LUN - VEN' });
+  const developments = { '56 56': [seg('11:08', '13:37', '13', 4), seg('11:56', '13:49', '14', 9)] };
+  const text = 'DEPOSITO GERBIDO\n56 056\n56 / 13 11.08 SIRA R 13.37 SIRA 05.54 05.54 -----\n56 / 14 11.56 SIRA A 13.49 SIRA';
+  const report = buildOrariReport({ developments, pages: [{ gt: 'LUN - VEN', own: 'LUN - VEN', page: 1, text }] });
+
+  assert.match(report, /testo grezzo vicino a 56 56:/);
+  assert.match(report, /\| 56 \/ 13 11\.08 SIRA R 13\.37 SIRA 05\.54 05\.54 -----/);
+});
+
+test('con la linea nel referto si vedono gli Esce e gli I.L. della sua pagina, e quali si abbinano', () => {
+  const text = '1 ESCE 05.50 CAIQ 5 ESCE 06.35 CAIQ GER I.L. 06.00 CAIQ GER I.L. 06.45 CAIQ TEMPI DI USCITA / RIENTRO 39 GERB - CAIQ 10 10';
+  const pages = [
+    { gt: 'LUN - VEN', own: 'LUN - VEN', page: 5, line: '39', text },
+    { gt: 'LUN - VEN', own: 'LUN - VEN', page: 6, line: '5', text: '1 ESCE 04.13 CATT GER I.L. 04.22 CATT' },
+  ];
+  const report = buildOrariReport({ developments: {}, line: '39', pages });
+
+  assert.match(report, /grafico della linea 39:/);
+  assert.match(report, /Esce 2: 05\.50 CAIQ · 06\.35 CAIQ/);
+  assert.match(report, /I\.L\. 2: 06\.00 CAIQ · 06\.45 CAIQ/);
+  assert.match(report, /abbinate 2: 05:50→06:00 CAIQ · 06:35→06:45 CAIQ/);
+  assert.match(report, /tempi uscita\/rientro: CAIQ 10\/10/);
+  const sezione39 = report.slice(report.indexOf('grafico della linea 39:')).split('\n--')[0];
+  assert.doesNotMatch(sezione39, /ESCE 04\.13/);
+  assert.match(buildOrariReport({ developments: {}, line: '77', pages }), /nessuna pagina trovata/);
+});
+
+test('il referto elenca le pagine del grafico dove si leggono meno uscite e rientri di quanti ne sono scritti', () => {
+  const pages = [
+    { page: 25, line: '39', gt: 'LUN - VEN', exits: 3, returns: 3, text: '1 ESCE 04.35 BABA 2 ESCE 07.25 CAIQ 3 ESCE 06.04 CAIQ 4 ESCE 12.54 CAIQ 5 ESCE 04.50 CAIQ 6 ESCE 06.35 CAIQ U.L. 10.22 U.L. 21.40 U.L. 21.19 U.L. 09.45 U.L. 23.47 U.L. 20.00' },
+    { page: 78, line: '39', gt: 'SABATO', exits: 4, returns: 4, text: '1 ESCE 04.39 BABA 4 ESCE 11.52 CAIQ 2 ESCE 06.00 CAIQ 3 ESCE 04.46 CAIQ U.L. 23.47 U.L. 21.23 U.L. 09.34 U.L. 20.59' },
+  ];
+  const lost = findLostGraphicData(pages);
+  assert.equal(lost.length, 1);
+  assert.deepEqual([lost[0].page, lost[0].lostExits, lost[0].lostReturns], [25, 3, 3]);
+
+  const report = buildOrariReport({ developments: {}, pages });
+  assert.match(report, /grafici con uscite o rientri persi: 1 pagine/);
+  assert.match(report, /p25 linea 39 "LUN - VEN": Esce 6 → 3 · U\.L\. 6 → 3/);
+  assert.match(buildOrariReport({ developments: {}, pages: [pages[1]] }), /uscite e rientri letti = Esce e U\.L\. scritti/);
+});
+
+test('con la linea nel referto si vedono le righe grezze della pagina dei turni, non quelle del grafico', () => {
+  const grafico = { page: 3, gt: 'LUN - VEN', text: 'PROGRAMMAZIONE 56 AUTOBUS 18.23 403 20.22 406 11.08 13.37 14.58' };
+  const tabella = {
+    page: 20,
+    gt: 'LUN - VEN',
+    text: 'DEPOSITO GERBIDO\n56 003\n56 / 3 05.02 GERB - 09.29 SIRA 07.00 07.00 -----\n56 005 56 / 9 12.55 SIRA R 15.28 SIRA\n56 / 5 05.19 GERB - 10.15 GERB 06.51 06.51 -----',
+  };
+  const report = buildOrariReport({ developments: {}, line: '56', pages: [grafico, tabella] });
+
+  assert.match(report, /pagina dei turni della linea 56:/);
+  assert.match(report, /\| 56 005 56 \/ 9 12\.55 SIRA R 15\.28 SIRA/);
+  assert.doesNotMatch(report, /PROGRAMMAZIONE 56 AUTOBUS/);
+});
+
+test('per le pagine con dati persi il referto mostra cosa e scritto e cosa si abbina', () => {
+  const pages = [
+    {
+      page: 127,
+      line: '55',
+      gt: 'FESTIVO',
+      exits: 1,
+      returns: 1,
+      text: '1 ESCE 05.00 ORSN GER I.L. 05.10 ORSN LINEA ENTRA U.L. 20.02 20.12 ORSN LINEA U.L. 21.00 ORSN LINEA U.L. 22.00 ORSN ENTRA 21.10 ENTRA 22.10',
+    },
+  ];
+  const report = buildOrariReport({ developments: {}, pages });
+
+  assert.match(report, /dettaglio p127 linea 55 "FESTIVO":/);
+  assert.match(report, /U\.L\. 3: 20\.02 20\.12 ORSN · 21\.00 ORSN · 22\.00 ORSN/);
+  assert.match(report, /Entra 2: 21\.10 · 22\.10/);
+  assert.match(report, /rientri abbinati 3:/);
+  assert.match(report, /testo: .*U\.L\. 20\.02/);
 });
